@@ -1,18 +1,17 @@
 import Foundation
-import Security
 import SQLite3
 
 /// Grok Bot weekly included usage (Cursor "Sand"), not grok.com Chat.
 ///
 /// **G** on the island is Grok CLI overall SuperGrok `creditUsagePercent`.
-/// **GB** is the Grok Bot.app / Cursor Sand weekly allowance:
-/// `POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus`
-/// with the local Cursor JWT (`state.vscdb` `cursorAuth/accessToken`).
+/// **GB** is the Grok Bot.app weekly allowance — the same meter Grok Build
+/// shows as "Weekly Grok Bot Limit":
+/// `POST https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus`.
 ///
-/// That meter is independent of SuperGrok `productUsage.GrokChat`. Chat is a
-/// tiny slice of the shared SuperGrok pool (often stuck at 1% while Bot is 8%+).
-/// If Sand auth/network fails, GB falls back to the GrokChat slice so the chip
-/// does not go blank.
+/// Production GB order: Grok Bot.app `weekly-usage.cache` first → optional
+/// live Sand with a plaintext Cursor IDE JWT → Open Island's own cache.
+/// Grok Bot Keychain / Electron safeStorage is never read on this path.
+/// SuperGrok Chat is never shown on GB.
 public struct GrokBotUsageSnapshot: Equatable, Codable, Sendable {
     public var source: String
     public var capturedAt: Date?
@@ -53,6 +52,7 @@ public struct GrokBotUsageSnapshot: Equatable, Codable, Sendable {
     public var isSandMeter: Bool {
         GrokBotUsageLoader.isSandProductName(product)
             || source.localizedCaseInsensitiveContains("GetSandUsageStatus")
+            || source.localizedCaseInsensitiveContains("weekly-usage")
             || source.localizedCaseInsensitiveContains("sand")
     }
 
@@ -97,24 +97,42 @@ public enum GrokBotUsageLoader {
             .appendingPathComponent("grokbot-chat-usage.json")
     }
 
+    public static var defaultGrokBotPersistenceDirectoryURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(
+                "Library/Application Support/Grok Bot/sand-client-persistence",
+                isDirectory: true
+            )
+    }
+
     /// Reject extremely old offline cache so a dead token cannot freeze the chip.
     public static let maxOfflineCacheAge: TimeInterval = 7 * 86_400
 
     public static let requestTimeout: TimeInterval = 8
 
-    public static let keychainTokenService = "cursor-access-token"
-    public static let keychainTokenAccount = "cursor-user"
-
-    /// Live Sand meter first, then last good Sand cache, then SuperGrok Chat
-    /// slice, then any remaining cache.
+    /// Grok Bot.app `weekly-usage.cache` first, then optional live Sand with
+    /// a local Cursor IDE JWT, then Open Island's own Sand cache.
+    /// SuperGrok Chat is never shown on GB.
     public static func load(
         authURL: URL = defaultAuthURL,
         cursorStateURL: URL = defaultCursorStateURL,
         cacheURL: URL = defaultCacheURL,
+        grokBotPersistenceDirectoryURL: URL = defaultGrokBotPersistenceDirectoryURL,
         fileManager: FileManager = .default,
         now: Date = .now,
         session: URLSession = .shared
     ) throws -> GrokBotUsageSnapshot? {
+        _ = authURL
+        if let appReading = try? readGrokBotAppPersistence(
+            from: grokBotPersistenceDirectoryURL,
+            fileManager: fileManager,
+            now: now
+        ) {
+            let normalized = normalizeForCurrentPeriod(appReading, now: now)
+            try? writeCache(normalized, to: cacheURL, fileManager: fileManager)
+            return normalized
+        }
+
         if let liveSand = try? fetchSandSnapshot(
             cursorStateURL: cursorStateURL,
             now: now,
@@ -130,17 +148,7 @@ public enum GrokBotUsageLoader {
             return cached
         }
 
-        if let liveChat = try? fetchLiveSnapshot(
-            authURL: authURL,
-            now: now,
-            session: session
-        ) {
-            let normalized = normalizeForCurrentPeriod(liveChat, now: now)
-            try? writeCache(normalized, to: cacheURL, fileManager: fileManager)
-            return normalized
-        }
-
-        return try? readCache(from: cacheURL, fileManager: fileManager, now: now)
+        return nil
     }
 
     public static func fetchSandSnapshot(
@@ -314,6 +322,92 @@ public enum GrokBotUsageLoader {
         return folded.contains("grokbot") || folded == "sand" || folded.contains("sandusage")
     }
 
+    // MARK: - Grok Bot local persistence (weekly-usage.cache)
+
+    /// Grok Bot.app writes `sand.client.slice.account.*.weekly-usage.cache`.
+    public static func readGrokBotAppPersistence(
+        from directoryURL: URL,
+        fileManager: FileManager = .default,
+        now: Date = .now
+    ) throws -> GrokBotUsageSnapshot? {
+        guard fileManager.fileExists(atPath: directoryURL.path) else {
+            return nil
+        }
+        let names = try fileManager.contentsOfDirectory(atPath: directoryURL.path)
+        var best: GrokBotUsageSnapshot?
+        var bestReadAt = Date.distantPast
+
+        for name in names where name.hasSuffix(".blob") {
+            let url = directoryURL.appendingPathComponent(name)
+            guard let attrs = try? fileManager.attributesOfItem(atPath: url.path),
+                  let size = attrs[.size] as? NSNumber,
+                  size.intValue > 32,
+                  size.intValue <= 8_192,
+                  let data = try? Data(contentsOf: url),
+                  let snapshot = parseGrokBotAppPersistence(data: data, capturedAt: now) else {
+                continue
+            }
+            let readAt = snapshot.capturedAt ?? .distantPast
+            if best == nil || readAt > bestReadAt {
+                best = snapshot
+                bestReadAt = readAt
+            }
+        }
+
+        return best.map { normalizeForCurrentPeriod($0, now: now) }
+    }
+
+    public static func parseGrokBotAppPersistence(
+        data: Data,
+        capturedAt: Date = .now
+    ) -> GrokBotUsageSnapshot? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let value = (object["value"] as? [String: Any]) ?? object
+        if let kind = string(from: value["kind"]), kind != "present" {
+            return nil
+        }
+        let reading = (value["reading"] as? [String: Any]) ?? value
+        let usage = (reading["usage"] as? [String: Any]) ?? reading
+
+        if let hasLimit = usage["hasNonZeroIncludedLimit"] as? Bool, hasLimit == false {
+            return nil
+        }
+        guard let usedPercentage = number(from: usage["percentUsed"] ?? usage["usagePercent"]) else {
+            return nil
+        }
+
+        let resetsAt: Date?
+        if let ms = number(from: usage["nextResetMs"] ?? usage["nextResetTimestampUtc"]) {
+            resetsAt = Date(timeIntervalSince1970: ms > 10_000_000_000 ? ms / 1000 : ms)
+        } else {
+            resetsAt = date(from: usage["nextResetTimestampUtc"])
+        }
+
+        let readAt: Date
+        if let ms = number(from: reading["readAtMs"] ?? object["readAtMs"]) {
+            readAt = Date(timeIntervalSince1970: ms > 10_000_000_000 ? ms / 1000 : ms)
+        } else {
+            readAt = capturedAt
+        }
+
+        let periodStart = resetsAt.map { $0.addingTimeInterval(-7 * 86_400) }
+        let plan = string(from: usage["grokPlanLabel"]) ?? string(from: usage["includedUsageSuperGrokPlan"])
+
+        return GrokBotUsageSnapshot(
+            source: "grok-bot weekly-usage.cache",
+            capturedAt: readAt,
+            usedPercentage: min(max(usedPercentage, 0), 100),
+            product: "GrokBot",
+            periodType: "USAGE_PERIOD_TYPE_WEEKLY",
+            periodStart: periodStart,
+            resetsAt: resetsAt,
+            subscriptionTier: plan,
+            overallUsedPercentage: nil
+        )
+    }
+
     // MARK: - Cursor auth (never log or persist the token)
 
     static func readCursorAccessToken(
@@ -322,12 +416,6 @@ public enum GrokBotUsageLoader {
     ) -> String? {
         if let token = readCursorStateToken(from: cursorStateURL),
            isUsableAccessToken(token, now: now) {
-            return token
-        }
-        if let token = readKeychainToken(
-            service: keychainTokenService,
-            account: keychainTokenAccount
-        ), isUsableAccessToken(token, now: now) {
             return token
         }
         return nil
@@ -366,22 +454,6 @@ public enum GrokBotUsageLoader {
             return nil
         }
         let data = Data(bytes: bytes, count: byteCount)
-        return decodeTokenData(data)
-    }
-
-    static func readKeychainToken(service: String, account: String) -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else {
-            return nil
-        }
         return decodeTokenData(data)
     }
 

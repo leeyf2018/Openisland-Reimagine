@@ -5,7 +5,7 @@
 <h1 align="center">Open Island — Reimagine</h1>
 
 <p align="center">
-  <strong>A GPL-3.0 fork of Open Island with notch usage chips for Codex · Grok · Grok Bot · WorkBuddy.</strong>
+  <strong>A GPL-3.0 fork of Open Island with notch usage chips for Codex · Grok · Grok Bot · Muse · Antigravity.</strong>
   <br>
   Open-source, local-first, native macOS companion for AI coding agents.
   <br><br>
@@ -32,11 +32,10 @@ This is **not** a ground-up rewrite. It is a **derivative** of Open Island with 
 
 ### Fork highlights
 
-- Notch header chips: **C** (Codex %), **G** (Grok CLI overall %), **GB** (Grok Bot weekly included %), **W** (WorkBuddy points remaining)
-- Compact vertical chips + reset-day hints `(N)`
-- Grok usage: local billing log + ~15s poll
-- Grok Bot: live Cursor Sand weekly included % + ~15s poll (not grok.com Chat)
-- WorkBuddy: current whole-point balance via its accessibility UI, with startup/manual refresh and a 10-minute background poll
+- Left side **C / G / GB / M** shows Codex, Grok CLI, Grok Bot and Muse usage. A tilde marks an older Muse reading.
+- Right side **GF / GW** shows Gemini usage over five hours and one week. **CF / CW** covers the shared Claude and GPT limits for the same windows.
+- Antigravity checks run hourly via `~/.local/bin/agy usage --json`. Click any of its four meters to refresh the group. A dash appears when a weekly limit disables a five-hour meter.
+- The prebuilt ZIP targets Apple silicon Macs running macOS 14 or later.
 
 Details: [docs/REIMAGINE_CHANGES.md](docs/REIMAGINE_CHANGES.md) · Build: [docs/BUILDING.md](docs/BUILDING.md) · Docs map: [docs/index.md](docs/index.md) · CI harness: [`scripts/harness.sh`](scripts/harness.sh)
 

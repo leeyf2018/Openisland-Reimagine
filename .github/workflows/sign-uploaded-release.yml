@@ -1,15 +1,15 @@
+# Updated 2026-12-12
 name: Sign uploaded release
 
 "on":
-  push:
-    paths:
-      - .github/workflows/sign-uploaded-release.yml
   workflow_dispatch:
     inputs:
-      tag:
-        description: Release tag whose Open.Island.zip should be signed
+      release_id:
+        description: Numeric ID of the verified draft for the current main commit
         required: true
-        default: v1.1.6-reimagine.40
+      sha256:
+        description: Expected SHA-256 of Open.Island.zip
+        required: true
 
 permissions:
   contents: write
@@ -17,18 +17,33 @@ permissions:
 
 jobs:
   sign:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Download the published zip
+      - name: Verify draft, source revision and ZIP
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.inputs.tag || 'v1.1.6-reimagine.40' }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          DIGEST: ${{ inputs.sha256 }}
         run: |
           set -euo pipefail
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "Open.Island.zip" --output "Open.Island.zip"
-          test -s Open.Island.zip
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          source config/release.env
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > /tmp/draft.json
+          jq -e --arg tag "v$REIMAGINE_VERSION" --arg sha "$GITHUB_SHA" \
+            '.draft and .tag_name == $tag and .target_commitish == $sha' /tmp/draft.json
+          asset=$(jq -er '.assets[] | select(.name == "Open.Island.zip") | .id' /tmp/draft.json)
+          gh api "repos/$GITHUB_REPOSITORY/releases/assets/$asset" -H 'Accept: application/octet-stream' > Open.Island.zip
+          echo "$DIGEST  Open.Island.zip" | sha256sum -c -
+          python3 - "$REIMAGINE_VERSION" "$REIMAGINE_BUILD_NUMBER" "$REIMAGINE_BUNDLE_ID" <<'PY'
+          import plistlib, sys, zipfile
+          with zipfile.ZipFile("Open.Island.zip") as package:
+              info = plistlib.loads(package.read("Open Island.app/Contents/Info.plist"))
+          if [info[k] for k in ("CFBundleShortVersionString", "CFBundleVersion", "CFBundleIdentifier")] != sys.argv[1:]:
+              raise SystemExit("Draft bundle identity mismatch")
+          PY
 
       - name: Sign with Sparkle EdDSA
         id: sparkle_sign
@@ -68,59 +83,62 @@ jobs:
           print(f"Signed length={len(data)}")
           PY
 
-      - name: Open appcast pull request
+      - name: Publish verified draft and propose the signed feed
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ inputs.release_id }}
           ED_SIGNATURE: ${{ steps.sparkle_sign.outputs.ed_signature }}
           LENGTH: ${{ steps.sparkle_sign.outputs.length }}
+          DIGEST: ${{ inputs.sha256 }}
         run: |
           set -euo pipefail
-          export VERSION="1.1.6-reimagine.40"
-          export BUILD="10040"
-          export PUB_DATE="$(date -u '+%a, %d %b %Y %H:%M:%S +0000')"
-          export DOWNLOAD_URL="https://github.com/leeyf2018/Openisland-Reimagine/releases/download/v${VERSION}/Open.Island.zip"
-          cat > /tmp/update_appcast.py << 'ENDSCRIPT'
+          source config/release.env
+          export VERSION="$REIMAGINE_VERSION" BUILD="$REIMAGINE_BUILD_NUMBER"
+          tag="v$REIMAGINE_VERSION"
+          branch="chore/appcast-$tag"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > /tmp/current.json
+          cmp <(jq -S '[.draft,.target_commitish,.tag_name,(.assets | map([.id,.name,.size,.digest]))]' /tmp/draft.json) \
+              <(jq -S '[.draft,.target_commitish,.tag_name,(.assets | map([.id,.name,.size,.digest]))]' /tmp/current.json)
+          gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest=true --silent
+          gh release download "$tag" -p Open.Island.zip -O /tmp/published.zip
+          echo "$DIGEST  /tmp/published.zip" | sha256sum -c -
+          python3 - <<'PY'
+          from pathlib import Path
           import os
-          import pathlib
-          ed = os.environ["ED_SIGNATURE"]
-          length = os.environ["LENGTH"]
-          pub = os.environ["PUB_DATE"]
-          url = os.environ["DOWNLOAD_URL"]
+          from datetime import datetime, timezone
+          from email.utils import format_datetime
+          from xml.etree import ElementTree as ET
+          ns = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+          ET.register_namespace("sparkle", ns)
+          tree = ET.parse("appcast.xml")
+          channel = tree.find("channel")
+          for old in channel.findall("item"):
+              channel.remove(old)
+          item = ET.SubElement(channel, "item")
           version = os.environ["VERSION"]
-          build = os.environ["BUILD"]
-          path = pathlib.Path("appcast.xml")
-          text = path.read_text()
-          marker = "<!-- Items are added by the release workflow. See docs/releasing.md. -->"
-          if f"<sparkle:version>{build}</sparkle:version>" in text:
-              raise SystemExit(f"build {build} already in appcast")
-          item = f"""        <item>
-              <title>Version {version}</title>
-              <sparkle:version>{build}</sparkle:version>
-              <sparkle:shortVersionString>{version}</sparkle:shortVersionString>
-              <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-              <pubDate>{pub}</pubDate>
-              <enclosure
-                  url="{url}"
-                  type="application/octet-stream"
-                  sparkle:edSignature="{ed}"
-                  length="{length}"
-              />
-          </item>"""
-          if marker not in text:
-              raise SystemExit("appcast marker missing")
-          path.write_text(text.replace(marker, marker + "\n" + item, 1))
-          ENDSCRIPT
-          python3 /tmp/update_appcast.py
-          branch="chore/appcast-v1.1.6-reimagine.40"
+          for key, value in [
+              ("title", "Version " + version), (f"{{{ns}}}version", os.environ["BUILD"]),
+              (f"{{{ns}}}shortVersionString", version), (f"{{{ns}}}minimumSystemVersion", "14.0"),
+              ("pubDate", format_datetime(datetime.now(timezone.utc)))
+          ]:
+              ET.SubElement(item, key).text = value
+          ET.SubElement(item, "enclosure", {
+              "url": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/v{version}/Open.Island.zip",
+              "type": "application/octet-stream", "length": os.environ["LENGTH"],
+              f"{{{ns}}}edSignature": os.environ["ED_SIGNATURE"]
+          })
+          channel.insert(list(channel).index(item), ET.Comment(" Items are added by the release workflow. See docs/releasing.md. "))
+          ET.indent(tree, space="    ")
+          tree.write("appcast.xml", encoding="utf-8", xml_declaration=True)
+          PY
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -B "$branch"
+          git switch -c "$branch"
           git add appcast.xml
-          git commit -m "chore: update appcast.xml for v1.1.6-reimagine.40"
-          git push --force origin "$branch"
-          gh pr create \
-            --base main \
-            --head "$branch" \
-            --title "chore: update appcast.xml for v1.1.6-reimagine.40" \
-            --body "Signed enclosure for the already published reimagine.40 zip."
-          gh pr merge "$branch" --merge --admin --delete-branch
+          git commit -m "chore: update signed feed for $tag"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --title "chore: update signed feed for $tag" \
+            --body "Verified the published ZIP against the approved digest. Review the signature before merging."
+
+# 2026-12-12: Require a verified draft and a reviewed feed PR for manual releases.

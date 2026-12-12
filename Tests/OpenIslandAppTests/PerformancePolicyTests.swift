@@ -1,16 +1,27 @@
 import Foundation
+import OpenIslandCore
 import Testing
 @testable import OpenIslandApp
 
 struct PerformancePolicyTests {
     @Test
-    func workBuddyPollingUsesTenMinuteCadence() {
-        #expect(WorkBuddyUsageRefreshPolicy.pollingInterval == .seconds(600))
+    func antigravityAndMusePollingUseHourlyCadence() {
+        #expect(AntigravityUsageBridge.pollingInterval == .seconds(3_600))
+        #expect(MuseUsageBridge.pollingIntervalSeconds == 3_600)
+        #expect(
+            AntigravityUsageSnapshot.Meter.allCases
+                == [.geminiFiveHour, .geminiWeekly, .claudeFiveHour, .claudeWeekly]
+        )
     }
 
     @Test
-    func workBuddyForcesOfficialRefreshOnlyWhileBackgrounded() {
-        #expect(WorkBuddyUsageRefreshPolicy.shouldForceRefresh(isApplicationActive: false))
+    func workBuddyPollingUsesHourlyPassiveCadence() {
+        #expect(WorkBuddyUsageRefreshPolicy.pollingInterval == .seconds(3_600))
+    }
+
+    @Test
+    func workBuddyBackgroundPollingIsStrictlyPassive() {
+        #expect(!WorkBuddyUsageRefreshPolicy.shouldForceRefresh(isApplicationActive: false))
         #expect(!WorkBuddyUsageRefreshPolicy.shouldForceRefresh(isApplicationActive: true))
     }
 

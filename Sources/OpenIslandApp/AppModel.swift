@@ -94,6 +94,12 @@ final class AppModel {
     var grokUsageSnapshot: GrokUsageSnapshot? { hooks.grokUsageSnapshot }
     var workBuddyUsageSnapshot: WorkBuddyUsageSnapshot? { hooks.workBuddyUsageSnapshot }
     var grokBotUsageSnapshot: GrokBotUsageSnapshot? { hooks.grokBotUsageSnapshot }
+    var antigravityUsageSnapshot: AntigravityUsageSnapshot? { hooks.antigravityUsageSnapshot }
+    var antigravityUsageStatus: AntigravityUsageBridge.RefreshStatus { hooks.antigravityUsageStatus }
+    var isRefreshingAntigravityUsage: Bool { hooks.isRefreshingAntigravityUsage }
+    var showsAntigravityUsage: Bool { hooks.showsAntigravityUsage && showCodexUsage && islandUsageDisplay == .compact }
+    var museUsageSnapshot: MuseUsageSnapshot? { hooks.museUsageSnapshot }
+    var museUsageStatus: MuseUsageBridge.RefreshStatus { hooks.museUsageStatus }
     var openCodeUsageSnapshot: OpenCodeUsageSnapshot? { hooks.openCodeUsageSnapshot }
     var hooksBinaryURL: URL? { hooks.hooksBinaryURL }
     var codexHooksInstalled: Bool { hooks.codexHooksInstalled }
@@ -121,11 +127,26 @@ final class AppModel {
     var codexUsageStatusSummary: String { hooks.codexUsageStatusSummary }
     var codexUsageSummaryText: String? { hooks.codexUsageSummaryText }
 
-    func refreshWorkBuddyUsage() {
-        hooks.refreshWorkBuddyUsageState(
-            forceRefresh: true,
-            promptForAccessibility: true
-        )
+    func refreshCodexUsage() {
+        codexAppServer.ensureConnected()
+        codexAppServer.refreshRateLimitsNow()
+        hooks.refreshCodexUsageState()
+    }
+
+    func refreshGrokUsage() {
+        hooks.refreshGrokUsageState(forceLive: true)
+    }
+
+    func refreshGrokBotUsage() {
+        hooks.refreshGrokBotUsageState()
+    }
+
+    func refreshMuseUsage() {
+        hooks.requestMuseUsageRefresh()
+    }
+
+    func refreshAntigravityUsage(from meter: AntigravityUsageSnapshot.Meter) {
+        hooks.requestAntigravityUsageRefresh(from: meter)
     }
     var openCodePluginStatus: OpenCodePluginInstallationStatus? { hooks.openCodePluginStatus }
     var isOpenCodeSetupBusy: Bool { hooks.isOpenCodeSetupBusy }
@@ -262,6 +283,13 @@ final class AppModel {
             guard hasFinishedInit, showCodexUsage != oldValue else { return }
             UserDefaults.standard.set(showCodexUsage, forKey: Self.showCodexUsageDefaultsKey)
             if showCodexUsage {
+                hooks.startMuseUsageMonitoringIfNeeded()
+                hooks.startAntigravityUsageMonitoringIfNeeded()
+            } else {
+                hooks.stopMuseUsageMonitoring()
+                hooks.stopAntigravityUsageMonitoring()
+            }
+            if showCodexUsage {
                 hooks.refreshCodexUsageState()
                 hooks.startCodexUsageMonitoringIfNeeded()
                 codexAppServer.startUsageMonitoringIfNeeded()
@@ -269,8 +297,6 @@ final class AppModel {
                 hooks.startGrokUsageMonitoringIfNeeded()
                 hooks.refreshGrokBotUsageState()
                 hooks.startGrokBotUsageMonitoringIfNeeded()
-                hooks.refreshWorkBuddyUsageState(forceRefresh: true)
-                hooks.startWorkBuddyUsageMonitoringIfNeeded()
             }
         }
     }
@@ -702,10 +728,6 @@ final class AppModel {
             self.selectedSessionID = sessionID
             self.surfaceGrokSessionVisibility(sessionID: sessionID, reason: "turn started")
         }
-        monitoring.onGrokUsageRefreshSuggested = { [weak self] in
-            self?.hooks.refreshGrokUsageState()
-            self?.hooks.refreshGrokBotUsageState()
-        }
 
         discovery.codexRolloutWatcher.eventHandler = { [weak self] event in
             Task { @MainActor [weak self] in
@@ -1128,6 +1150,7 @@ final class AppModel {
         hasStarted = true
 
         if loadRuntimeState {
+            UsageSettingsActivation.startTrackingExternalFrontmostAppIfNeeded()
             isResolvingInitialLiveSessions = true
 
             Task.detached(priority: .userInitiated) { [weak self] in
@@ -1153,8 +1176,10 @@ final class AppModel {
                 hooks.startGrokUsageMonitoringIfNeeded()
                 hooks.refreshGrokBotUsageState()
                 hooks.startGrokBotUsageMonitoringIfNeeded()
-                hooks.refreshWorkBuddyUsageState(forceRefresh: true)
-                hooks.startWorkBuddyUsageMonitoringIfNeeded()
+            }
+            if showCodexUsage {
+                hooks.startMuseUsageMonitoringIfNeeded()
+                hooks.startAntigravityUsageMonitoringIfNeeded()
             }
             updateChecker.startIfNeeded()
 
