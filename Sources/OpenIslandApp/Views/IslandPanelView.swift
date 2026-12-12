@@ -108,6 +108,8 @@ struct IslandPanelView: View {
     private static let minimumRightUsageLaneWidth: CGFloat = 44
     /// Min header height so C/G/O chips (letter + number + days) fit.
     private static let usageHeaderMinHeight: CGFloat = 44
+    static let antigravityExtraHeaderHeight: CGFloat = 36
+    private static let antigravityTrailingPadding: CGFloat = 30
     /// One step smaller than 1.19 (letter / metric / reset days).
     private static let usageLetterFontSize: CGFloat = 12
     private static let usageMetricFontSize: CGFloat = 13
@@ -333,6 +335,7 @@ struct IslandPanelView: View {
                 // Usage chips are taller (letter + metric + reset days); give the
                 // header a bit more room so enlarged type is not clipped.
                 let headerHeight = max(closedNotchHeight, Self.usageHeaderMinHeight)
+                    + (model.showsAntigravityUsage && usesNotchAwareOpenedHeader ? Self.antigravityExtraHeaderHeight : 0)
                 openedHeaderContent
                     .frame(height: headerHeight)
 
@@ -365,14 +368,22 @@ struct IslandPanelView: View {
 
     @ViewBuilder
     private var openedHeaderContent: some View {
-        if usesNotchAwareOpenedHeader {
+        if usesNotchAwareOpenedHeader && model.showsAntigravityUsage,
+           let screen = targetOverlayScreen {
+            GeometryReader { geometry in
+                antigravityNotchHeader(width: geometry.size.width, screen: screen)
+            }
+        } else if usesNotchAwareOpenedHeader {
             GeometryReader { geometry in
                 let providers = openedUsageProviders
                 let providerGroups = splitUsageProviders(providers)
                 let metrics = openedHeaderMetrics(for: geometry.size.width)
 
                 HStack(spacing: 0) {
-                    usageLaneView(providerGroups.left, alignment: .leading)
+                    usageLaneView(
+                        providerGroups.left,
+                        alignment: .leading
+                    )
                         .frame(width: metrics.leftUsageWidth, alignment: .leading)
 
                     Color.clear
@@ -380,7 +391,10 @@ struct IslandPanelView: View {
 
                     HStack(spacing: Self.headerControlSpacing) {
                         if metrics.rightUsageWidth > 0, !providerGroups.right.isEmpty {
-                            usageLaneView(providerGroups.right, alignment: .trailing)
+                            usageLaneView(
+                                providerGroups.right,
+                                alignment: .trailing
+                            )
                                 .frame(width: metrics.rightUsageWidth, alignment: .trailing)
                         }
                         openedHeaderButtons
@@ -393,8 +407,11 @@ struct IslandPanelView: View {
             }
         } else {
             HStack(spacing: 12) {
-                openedUsageSummary
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: usageChipSpacing) {
+                    openedUsageSummary
+                    if model.showsAntigravityUsage { antigravityUsageChips }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 openedHeaderButtons
             }
@@ -402,6 +419,98 @@ struct IslandPanelView: View {
             .padding(.trailing, openedHeaderTrailingPadding)
             .padding(.top, Self.headerTopPadding)
         }
+    }
+
+    private func antigravityNotchHeader(width: CGFloat, screen: NSScreen) -> some View {
+        let existing = openedUsageProviders
+        let leadingIDs = ["codex", "grok", "grokbot", "muse"]
+        let leading = existing.filter { leadingIDs.contains($0.id) }
+        let additional = existing.filter { !leadingIDs.contains($0.id) }
+        let offset = screen.frame.midX - width / 2
+        let notchRight = screen.auxiliaryTopRightArea?.minX ?? screen.frame.midX + screen.notchSize.width / 2
+        let rightWidth = max(0, width - Self.antigravityTrailingPadding - (notchRight - offset) - Self.notchLaneSafetyInset)
+
+        return VStack(spacing: 6) {
+            HStack(alignment: .top, spacing: 0) {
+                compactUsageSummaryView(leading, usesShortTitles: true)
+                Spacer(minLength: 0)
+                antigravityUsageChips.frame(width: rightWidth, alignment: .trailing)
+            }
+            HStack {
+                if !additional.isEmpty {
+                    compactUsageSummaryView(additional, usesShortTitles: true)
+                }
+                Spacer(minLength: 0)
+                openedHeaderButtons
+            }
+        }
+        .padding(.leading, openedHeaderLeadingPadding)
+        .padding(.trailing, Self.antigravityTrailingPadding)
+        .padding(.top, Self.headerTopPadding)
+    }
+
+    private var antigravityUsageChips: some View {
+        HStack(spacing: usageChipSpacing) {
+            ForEach(AntigravityUsageSnapshot.Meter.allCases, id: \.self) { meter in
+                antigravityUsageChip(meter)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func antigravityUsageChip(_ meter: AntigravityUsageSnapshot.Meter) -> some View {
+        let now = Date.now
+        let snapshot = model.antigravityUsageSnapshot
+        let reading = snapshot?.readings[meter]
+        let stale = snapshot.map { now.timeIntervalSince($0.capturedAt) >= AntigravityUsageBridge.maxReadingAge } ?? false
+        let usable = reading.map { $0.resetsAt.map { $0 > now } ?? true } ?? false
+        let windows = (usable ? reading : nil).map {
+            [UsageWindowPresentation(id: meter.rawValue, label: meter.label,
+                                     usedPercentage: Double($0.usedPercentage), resetsAt: $0.resetsAt)]
+        } ?? []
+        let display: UsagePrimaryDisplay = if let reading, usable {
+            stale ? .stalePercentUsed(reading.usedPercentage) : .percentUsed(reading.usedPercentage)
+        } else { .unavailable }
+        let provider = UsageProviderPresentation(id: meter.rawValue, title: meter.rawValue,
+                                                 primaryDisplay: display, windows: windows)
+        var helpParts = ["\(meter.label): \(provider.primaryMetricText)"]
+        if snapshot?.metersBlockedByWeeklyLimit.contains(meter) == true {
+            helpParts.append("Five-hour limit does not apply until the weekly limit resets")
+        }
+        if let capturedAt = snapshot?.capturedAt {
+            helpParts.append("last read \(capturedAt.formatted(.relative(presentation: .numeric)))")
+        }
+        helpParts.append(model.antigravityUsageStatus.detail)
+        helpParts.append(
+            model.isRefreshingAntigravityUsage
+                ? "Refreshing all 4 Antigravity quotas (GF, GW, CF, CW)…"
+                : "Click any chip to refresh all 4 (GF, GW, CF, CW)"
+        )
+
+        return Button {
+            model.refreshAntigravityUsage(from: meter)
+        } label: {
+            compactUsageChipBody(
+                provider, letter: meter.rawValue, metricText: provider.primaryMetricText,
+                resetDays: nil, resetText: windows.first?.resetsAt.flatMap { antigravityResetText($0, now: now) } ?? " ",
+                isHighlighted: model.isRefreshingAntigravityUsage
+            )
+            .opacity(model.isRefreshingAntigravityUsage ? 0.72 : 1.0)
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isRefreshingAntigravityUsage)
+        .help(helpParts.joined(separator: " · "))
+        .accessibilityLabel("\(meter.label), \(provider.primaryMetricText), refresh all 4 Antigravity quotas")
+    }
+
+    private func antigravityResetText(_ reset: Date, now: Date) -> String? {
+        let seconds = reset.timeIntervalSince(now)
+        guard seconds > 0 else { return nil }
+        let hours = Int(seconds / 3600)
+        let minutes = Int(seconds / 60) % 60
+        if hours >= 24 { return "\(hours / 24)d\(hours % 24)h" }
+        if hours == 0 { return "\(minutes)m" }
+        return "\(hours)h" + String(format: "%02d", minutes)
     }
 
     private var openedHeaderButtons: some View {
@@ -996,16 +1105,36 @@ struct IslandPanelView: View {
             )
         }
 
-        // WorkBuddy is one whole-points balance. It intentionally has no
-        // usage window, percentage, or reset-days row.
-        if model.showCodexUsage,
-           let snapshot = model.workBuddyUsageSnapshot {
+        if model.showCodexUsage {
+            let now = Date.now
+            let snapshot = model.museUsageSnapshot
+            let windows = snapshot.flatMap { snapshot -> [UsageWindowPresentation]? in
+                guard snapshot.isDisplayable(now: now) else { return nil }
+                return [
+                    UsageWindowPresentation(
+                        id: "muse-usage",
+                        label: "Usage",
+                        usedPercentage: snapshot.usedPercentage,
+                        resetsAt: snapshot.resetsAt
+                    ),
+                ]
+            } ?? []
+
+            let primaryDisplay: UsagePrimaryDisplay?
+            if let window = windows.first, let snapshot {
+                primaryDisplay = snapshot.isFresh(now: now, maxAge: MuseUsageBridge.maxReadingAge)
+                    ? nil
+                    : .stalePercentUsed(window.roundedUsedPercentage)
+            } else {
+                primaryDisplay = .unavailable
+            }
+
             providers.append(
                 UsageProviderPresentation(
-                    id: "workbuddy",
-                    title: "W",
-                    primaryDisplay: .pointsRemaining(snapshot.pointsRemaining),
-                    windows: []
+                    id: "muse",
+                    title: "M",
+                    primaryDisplay: primaryDisplay,
+                    windows: windows
                 )
             )
         }
@@ -1017,6 +1146,9 @@ struct IslandPanelView: View {
         _ providers: [UsageProviderPresentation]
     ) -> (left: [UsageProviderPresentation], right: [UsageProviderPresentation]) {
         let ids = Set(providers.map(\.id))
+        if ids.contains("muse"), ids.isSubset(of: ["codex", "grok", "grokbot", "muse"]) {
+            return (providers, [])
+        }
         switch providers.count {
         case 0:
             return ([], [])
@@ -1024,20 +1156,20 @@ struct IslandPanelView: View {
             return ([providers[0]], [])
         case 2:
             // Keep C+G (or any pair of single-letter chips) on the left of the notch.
-            if ids.isSubset(of: ["codex", "grok", "grokbot", "workbuddy"]) {
+            if ids.isSubset(of: ["codex", "grok", "grokbot", "muse"]) {
                 return (providers, [])
             }
             return ([providers[0]], [providers[1]])
         case 3:
-            // C + G + GB (or C + G + W) are ultra-short; keep all left when possible.
-            if ids.isSubset(of: ["codex", "grok", "grokbot", "workbuddy"]),
+            // C + G + GB (or C + G + M) are ultra-short; keep all left when possible.
+            if ids.isSubset(of: ["codex", "grok", "grokbot", "muse"]),
                ids.contains("codex"), ids.contains("grok") {
                 return (providers, [])
             }
             fallthrough
         case 4:
-            // C + G + GB + W remain one ordered group; GB sits right of G.
-            if ids == Set(["codex", "grok", "grokbot", "workbuddy"]) {
+            // C + G + GB + M remain one ordered group; GB sits right of G.
+            if ids == Set(["codex", "grok", "grokbot", "muse"]) {
                 return (providers, [])
             }
             fallthrough
@@ -1060,7 +1192,10 @@ struct IslandPanelView: View {
                 .frame(maxWidth: .infinity)
         } else {
             // Single-letter chips: `C 100` with optional `(4)` reset-days under the number.
-            compactUsageSummaryView(providers, usesShortTitles: true)
+            compactUsageSummaryView(
+                providers,
+                usesShortTitles: true
+            )
                 .frame(maxWidth: .infinity, alignment: alignment)
         }
     }
@@ -1144,9 +1279,10 @@ struct IslandPanelView: View {
         let letter = usesShortTitle ? provider.shortTitle : provider.title
         let metricText = provider.primaryMetricText
         return Group {
-            if provider.id == "workbuddy" {
+            switch provider.id {
+            case "codex":
                 Button {
-                    model.refreshWorkBuddyUsage()
+                    model.refreshCodexUsage()
                 } label: {
                     compactUsageChipBody(
                         provider,
@@ -1156,8 +1292,47 @@ struct IslandPanelView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("WorkBuddy \(metricText), refresh balance")
-            } else {
+                .accessibilityLabel("Codex \(metricText), refresh usage")
+            case "grok":
+                Button {
+                    model.refreshGrokUsage()
+                } label: {
+                    compactUsageChipBody(
+                        provider,
+                        letter: letter,
+                        metricText: metricText,
+                        resetDays: resetDays
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Grok \(metricText), refresh usage")
+            case "grokbot":
+                Button {
+                    model.refreshGrokBotUsage()
+                } label: {
+                    compactUsageChipBody(
+                        provider,
+                        letter: letter,
+                        metricText: metricText,
+                        resetDays: resetDays
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Grok Bot \(metricText), refresh usage")
+            case "muse":
+                Button {
+                    model.refreshMuseUsage()
+                } label: {
+                    compactUsageChipBody(
+                        provider,
+                        letter: letter,
+                        metricText: metricText,
+                        resetDays: resetDays
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Muse \(metricText), refresh usage")
+            default:
                 compactUsageChipBody(
                     provider,
                     letter: letter,
@@ -1174,7 +1349,9 @@ struct IslandPanelView: View {
         _ provider: UsageProviderPresentation,
         letter: String,
         metricText: String,
-        resetDays: Int?
+        resetDays: Int?,
+        resetText: String? = nil,
+        isHighlighted: Bool = false
     ) -> some View {
         // Vertical stack: letter / metric / (reset days). Font sizes fixed;
         // hug content so chip outline is tight (less empty black frame).
@@ -1186,19 +1363,23 @@ struct IslandPanelView: View {
 
             Text(metricText)
                 .font(.system(size: Self.usageMetricFontSize, weight: .bold, design: .monospaced))
-                .foregroundStyle(usageColor(for: provider.peakUsedPercentage))
+                .foregroundStyle(
+                    provider.primaryDisplay.isMuted
+                        ? Color.white.opacity(0.55)
+                        : usageColor(for: provider.peakUsedPercentage)
+                )
                 .monospacedDigit()
                 .lineLimit(1)
 
-            if let resetDays {
-                Text("(\(resetDays))")
+            if let reset = resetText ?? resetDays.map({ "(\($0))" }) {
+                Text(reset)
                     .font(.system(size: Self.usageResetFontSize, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.95))
                     .monospacedDigit()
                     .lineLimit(1)
-            } else if provider.id == "workbuddy" {
+            } else if provider.id == "muse" {
                 // Reserve the same third-row height as C/G/GB. The row remains
-                // visually empty because WorkBuddy has no reset-days concept.
+                // visually empty when the reset date is unavailable.
                 Text("(0)")
                     .font(.system(size: Self.usageResetFontSize, weight: .semibold, design: .monospaced))
                     .hidden()
@@ -1208,21 +1389,27 @@ struct IslandPanelView: View {
         .fixedSize(horizontal: true, vertical: true)
         .padding(.horizontal, usageChipHorizontalPadding)
         .padding(.vertical, 2)
-        .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(.white.opacity(isHighlighted ? 0.13 : 0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(.white.opacity(0.10), lineWidth: 1)
+                .strokeBorder(.white.opacity(isHighlighted ? 0.28 : 0.10), lineWidth: 1)
         )
         .contentShape(Rectangle())
     }
 
     private func usageHelpText(for provider: UsageProviderPresentation) -> String {
-        if provider.id == "workbuddy", let snap = model.workBuddyUsageSnapshot {
-            var parts = ["WorkBuddy: \(snap.pointsRemaining.formatted()) points remaining"]
-            if let capturedAt = snap.capturedAt {
-                parts.append("updated \(capturedAt.formatted(.relative(presentation: .numeric)))")
+        if provider.id == "muse" {
+            var parts: [String] = []
+            if let window = provider.peakWindow, let capturedAt = model.museUsageSnapshot?.capturedAt {
+                let status = provider.primaryDisplay.isMuted ? "last known usage" : "used"
+                parts.append("Muse: \(window.roundedUsedPercentage)% \(status)")
+                if let days = window.resetDaysRemaining {
+                    parts.append("resets in \(days)d")
+                }
+                parts.append("last read \(capturedAt.formatted(.relative(presentation: .numeric)))")
             }
-            parts.append("click to refresh")
+            parts.append(model.museUsageStatus.detail)
+            parts.append("Click to refresh from Muse Settings")
             return parts.joined(separator: " · ")
         }
 
@@ -1239,6 +1426,10 @@ struct IslandPanelView: View {
             if let days = provider.peakResetDaysRemaining {
                 parts.append("resets in \(days)d")
             }
+            if let capturedAt = snap.capturedAt {
+                parts.append("updated \(capturedAt.formatted(.relative(presentation: .numeric)))")
+            }
+            parts.append("Click to refresh")
             return parts.joined(separator: " · ")
         }
 
@@ -1247,7 +1438,6 @@ struct IslandPanelView: View {
             case "codex": return "Codex"
             case "grok": return "Grok"
             case "grokbot": return "Grok Bot"
-            case "workbuddy": return "WorkBuddy"
             case "claude": return "Claude"
             default: return provider.title
             }
@@ -1263,6 +1453,9 @@ struct IslandPanelView: View {
             return parts.joined(separator: " · ")
         }
         .joined(separator: " · ")
+        if ["codex", "grok", "grokbot"].contains(provider.id) {
+            return "\(fullName): \(windows) · Click to refresh"
+        }
         return "\(fullName): \(windows)"
     }
 
@@ -1311,12 +1504,22 @@ struct IslandPanelView: View {
 }
 
 enum UsagePrimaryDisplay: Equatable {
+    case unavailable
+    case stalePercentUsed(Int)
+    case stalePointsRemaining(Int)
     /// Codex / Grok style: used percentage of the billing window.
     case percentUsed(Int)
     /// Copilot OpenCode: raw AI credits already consumed this cycle.
     case creditsUsed(Int)
     /// WorkBuddy: whole points still available, with no reset date.
     case pointsRemaining(Int)
+
+    var isMuted: Bool {
+        switch self {
+        case .unavailable, .stalePercentUsed, .stalePointsRemaining: true
+        default: false
+        }
+    }
 }
 
 struct UsageProviderPresentation: Identifiable {
@@ -1376,6 +1579,10 @@ struct UsageProviderPresentation: Identifiable {
     /// Text shown under the letter: credits for O, percent for C/G.
     var primaryMetricText: String {
         switch primaryDisplay {
+        case .unavailable:
+            "—"
+        case .stalePercentUsed(let value), .stalePointsRemaining(let value):
+            "~\(value)"
         case .percentUsed(let value):
             "\(value)"
         case .creditsUsed(let value):

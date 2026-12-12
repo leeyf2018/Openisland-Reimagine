@@ -132,13 +132,105 @@ struct GrokBotUsageTests {
     }
 
     @Test
-    func loadFallsBackToCacheWhenAuthFileIsMissing() throws {
+    func parseGrokBotAppPersistenceReadsWeeklyUsageCache() {
+        let v3JSON = """
+        {"schemaVersion":3,"value":{"kind":"present","selectedTeamId":null,"reading":{"usage":{"percentUsed":98.489808,"nextResetMs":1795777857236,"isSandTrial":false,"hasNonZeroIncludedLimit":true,"isTeamSeat":false,"onDemand":null,"grokPlanLabel":"SuperGrok","readForTeamId":null},"readAtMs":1795770045366},"expiresAtMs":1795856446207}}
+        """.data(using: .utf8)!
+
+        let v3Snapshot = GrokBotUsageLoader.parseGrokBotAppPersistence(
+            data: v3JSON,
+            capturedAt: Self.midPeriodNow
+        )
+
+        #expect(v3Snapshot?.roundedUsedPercentage == 98)
+        #expect(v3Snapshot?.product == "GrokBot")
+        #expect(v3Snapshot?.isSandMeter == true)
+        #expect(v3Snapshot?.subscriptionTier == "SuperGrok")
+        #expect(v3Snapshot?.resetsAt == Date(timeIntervalSince1970: 1_795_777_857.236))
+        #expect(v3Snapshot?.capturedAt == Date(timeIntervalSince1970: 1_795_770_045.366))
+        #expect(v3Snapshot?.source.contains("weekly-usage") == true)
+
+        let v2JSON = """
+        {"schemaVersion":2,"value":{"kind":"present","selectedTeamId":null,"reading":{"usage":{"percentUsed":51.580959,"nextResetMs":1793963457236,"isSandTrial":false,"hasNonZeroIncludedLimit":true,"isTeamSeat":false,"onDemand":null,"grokPlanLabel":"SuperGrok"},"readAtMs":1793777144247},"expiresAtMs":1793863544619}}
+        """.data(using: .utf8)!
+
+        let v2Snapshot = GrokBotUsageLoader.parseGrokBotAppPersistence(
+            data: v2JSON,
+            capturedAt: Self.midPeriodNow
+        )
+        #expect(v2Snapshot?.roundedUsedPercentage == 52)
+
+        let absentJSON = """
+        {"schemaVersion":3,"value":{"kind":"absent","reading":{"usage":{"percentUsed":98,"nextResetMs":1795777857236}}}}
+        """.data(using: .utf8)!
+        #expect(GrokBotUsageLoader.parseGrokBotAppPersistence(data: absentJSON) == nil)
+
+        let dismissalJSON = """
+        {"schemaVersion":2,"value":{"individual":{"thresholdPercent":75,"dismissedAtPercent":83.47463,"nextResetMs":1795777857236,"teamId":null},"teamSeat":null}}
+        """.data(using: .utf8)!
+        #expect(GrokBotUsageLoader.parseGrokBotAppPersistence(data: dismissalJSON) == nil)
+    }
+
+    @Test
+    func loadPrefersGrokBotAppPersistenceOverStaleSandCache() throws {
+        let cacheURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("open-island-grokbot-\(UUID().uuidString).json")
+        let persistenceDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("open-island-grokbot-pers-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            try? FileManager.default.removeItem(at: cacheURL)
+            try? FileManager.default.removeItem(at: persistenceDir)
+        }
+
+        let staleSandCache = GrokBotUsageSnapshot(
+            source: "grok-bot weekly-usage.cache",
+            capturedAt: isoDate("2026-11-26T14:38:12Z"),
+            usedPercentage: 83.47463,
+            product: "GrokBot",
+            periodType: "USAGE_PERIOD_TYPE_WEEKLY",
+            periodStart: isoDate("2026-11-20T11:10:57Z"),
+            resetsAt: isoDate("2026-11-27T11:10:57Z"),
+            subscriptionTier: "SuperGrok"
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(staleSandCache).write(to: cacheURL, options: .atomic)
+
+        try FileManager.default.createDirectory(at: persistenceDir, withIntermediateDirectories: true)
+        let blob = """
+        {"schemaVersion":3,"value":{"kind":"present","selectedTeamId":null,"reading":{"usage":{"percentUsed":98.489808,"nextResetMs":1795777857236,"isSandTrial":false,"hasNonZeroIncludedLimit":true,"isTeamSeat":false,"onDemand":null,"grokPlanLabel":"SuperGrok","readForTeamId":null},"readAtMs":1795770045366},"expiresAtMs":1795856446207}}
+        """.data(using: .utf8)!
+        try blob.write(to: persistenceDir.appendingPathComponent("weekly-usage.blob"))
+
+        let missing = cacheURL.deletingLastPathComponent()
+            .appendingPathComponent("missing-\(UUID().uuidString)")
+        let snapshot = try GrokBotUsageLoader.load(
+            authURL: missing,
+            cursorStateURL: missing,
+            cacheURL: cacheURL,
+            grokBotPersistenceDirectoryURL: persistenceDir,
+            now: isoDate("2026-11-27T09:05:00Z")!
+        )
+
+        #expect(snapshot?.roundedUsedPercentage == 98)
+        #expect(snapshot?.product == "GrokBot")
+        #expect(snapshot?.isSandMeter == true)
+
+        let updatedCache = try Data(contentsOf: cacheURL)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decodedCache = try decoder.decode(GrokBotUsageSnapshot.self, from: updatedCache)
+        #expect(decodedCache.roundedUsedPercentage == 98)
+    }
+
+    @Test
+    func loadIgnoresChatCacheWhenSandSourcesAreMissing() throws {
         let cacheURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("open-island-grokbot-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: cacheURL) }
 
         let cached = GrokBotUsageSnapshot(
-            source: "cache",
+            source: "cli-chat-proxy /v1/billing?format=credits",
             capturedAt: Self.midPeriodNow,
             usedPercentage: 1,
             product: "GrokChat",
@@ -150,16 +242,49 @@ struct GrokBotUsageTests {
         encoder.dateEncodingStrategy = .iso8601
         try encoder.encode(cached).write(to: cacheURL, options: .atomic)
 
-        let missingAuth = cacheURL.deletingLastPathComponent()
-            .appendingPathComponent("missing-auth.json")
+        let missing = cacheURL.deletingLastPathComponent()
+            .appendingPathComponent("missing-\(UUID().uuidString)")
         let snapshot = try GrokBotUsageLoader.load(
-            authURL: missingAuth,
+            authURL: missing,
+            cursorStateURL: missing,
             cacheURL: cacheURL,
+            grokBotPersistenceDirectoryURL: missing,
             now: Self.midPeriodNow
         )
 
-        #expect(snapshot?.roundedUsedPercentage == 1)
-        #expect(snapshot?.product == "GrokChat")
+        #expect(snapshot == nil)
+    }
+
+    @Test
+    func loadFallsBackToSandCacheWhenSourcesAreMissing() throws {
+        let cacheURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("open-island-grokbot-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+
+        let cached = GrokBotUsageSnapshot(
+            source: "cursor api2 GetSandUsageStatus",
+            capturedAt: Self.midPeriodNow,
+            usedPercentage: 8,
+            product: "GrokBot",
+            periodStart: isoDate("2026-09-05T18:22:04.315Z"),
+            resetsAt: isoDate("2026-09-11T11:10:57.236Z")
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(cached).write(to: cacheURL, options: .atomic)
+
+        let missing = cacheURL.deletingLastPathComponent()
+            .appendingPathComponent("missing-\(UUID().uuidString)")
+        let snapshot = try GrokBotUsageLoader.load(
+            authURL: missing,
+            cursorStateURL: missing,
+            cacheURL: cacheURL,
+            grokBotPersistenceDirectoryURL: missing,
+            now: Self.midPeriodNow
+        )
+
+        #expect(snapshot?.roundedUsedPercentage == 8)
+        #expect(snapshot?.product == "GrokBot")
     }
 
     @Test

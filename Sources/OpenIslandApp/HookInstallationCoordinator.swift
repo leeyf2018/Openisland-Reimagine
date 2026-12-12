@@ -1,14 +1,19 @@
+import AppKit
 import Darwin
 import Dispatch
 import Foundation
 import Observation
 import OpenIslandCore
+import OSLog
+
+private let antigravityUsageLogger = Logger(subsystem: "app.openisland.dev", category: "AntigravityUsage")
+private let museUsageLogger = Logger(subsystem: "app.openisland.dev", category: "MuseUsage")
 
 enum WorkBuddyUsageRefreshPolicy {
-    static let pollingInterval: Duration = .seconds(600)
+    static let pollingInterval: Duration = WorkBuddyUsageBridge.pollingInterval
 
     static func shouldForceRefresh(isApplicationActive: Bool) -> Bool {
-        isApplicationActive == false
+        false
     }
 }
 
@@ -42,6 +47,12 @@ final class HookInstallationCoordinator {
     var openCodeUsageSnapshot: OpenCodeUsageSnapshot?
     /// Grok Bot weekly included usage (Cursor Sand). Chat slice is fallback only.
     var grokBotUsageSnapshot: GrokBotUsageSnapshot?
+    private(set) var antigravityUsageSnapshot: AntigravityUsageSnapshot?
+    private(set) var antigravityUsageStatus: AntigravityUsageBridge.RefreshStatus = .checking
+    private(set) var isRefreshingAntigravityUsage = false
+    private(set) var showsAntigravityUsage = false
+    var museUsageSnapshot: MuseUsageSnapshot?
+    private(set) var museUsageStatus: MuseUsageBridge.RefreshStatus = .checking
     var hooksBinaryURL: URL?
     var isCodexSetupBusy = false
     var isClaudeHookSetupBusy = false
@@ -124,6 +135,23 @@ final class HookInstallationCoordinator {
 
     @ObservationIgnored
     private var grokBotUsageMonitorTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var antigravityUsageMonitorTask: Task<Void, Never>?
+    @ObservationIgnored
+    private var antigravityUsageSleep: Task<Void, Never>?
+    @ObservationIgnored
+    private var antigravityRefreshRequested = false
+    @ObservationIgnored
+    private var museUsageMonitorTask: Task<Void, Never>?
+    @ObservationIgnored
+    private var museUsageSleep: Task<Void, Never>?
+    @ObservationIgnored
+    private var museRefreshRequestedAt: ContinuousClock.Instant?
+    @ObservationIgnored
+    private var museSettingsRetryAt: ContinuousClock.Instant?
+    @ObservationIgnored
+    private var usageWorkspaceObservers: [NSObjectProtocol] = []
 
     /// Watches `~/.grok/logs/unified.jsonl` so usage chips update when Grok
     /// writes a new `billing: fetched credits config` line — not only on the
@@ -838,13 +866,36 @@ final class HookInstallationCoordinator {
         codexUsageSnapshot = snapshot
     }
 
-    func refreshGrokUsageState() {
+    func refreshGrokUsageState(forceLive: Bool = false) {
         Task { [weak self] in
             guard let self else { return }
 
             do {
                 let snapshot = try await Task.detached(priority: .utility) {
-                    try GrokUsageLoader.load()
+                    let logSnapshot = try GrokUsageLoader.load()
+                    guard forceLive else { return logSnapshot }
+
+                    if let liveBilling = try? GrokBotUsageLoader.fetchLiveSnapshot() {
+                        let liveSnapshot = GrokUsageLoader.normalizeForCurrentPeriod(
+                            GrokUsageSnapshot(
+                                sourceFilePath: liveBilling.source,
+                                capturedAt: liveBilling.capturedAt,
+                                usedPercentage: min(max(liveBilling.overallUsedPercentage ?? 0, 0), 100),
+                                periodType: liveBilling.periodType,
+                                periodStart: liveBilling.periodStart,
+                                resetsAt: liveBilling.resetsAt,
+                                subscriptionTier: liveBilling.subscriptionTier
+                            )
+                        )
+                        if let logCaptured = logSnapshot?.capturedAt,
+                           let liveCaptured = liveSnapshot.capturedAt,
+                           logCaptured > liveCaptured {
+                            return logSnapshot
+                        }
+                        return liveSnapshot
+                    }
+
+                    return logSnapshot
                 }.value
                 // Always assign so Observation notifies even when only the
                 // percentage field changed inside an otherwise similar snapshot.
@@ -904,14 +955,18 @@ final class HookInstallationCoordinator {
             }
 
             let processIdentifier = WorkBuddyUsageBridge.runningProcessIdentifier()
-            let liveSnapshot = await Task.detached(priority: .utility) {
-                processIdentifier.flatMap {
-                    WorkBuddyUsageBridge.capture(
-                        processIdentifier: $0,
-                        forceRefresh: forceRefresh
-                    )
+            let liveSnapshot: WorkBuddyUsageSnapshot?
+            if let processIdentifier {
+                if forceRefresh {
+                    liveSnapshot = await WorkBuddyUsageBridge.refreshOnDemand(processIdentifier: processIdentifier)
+                } else {
+                    liveSnapshot = await Task.detached(priority: .utility) {
+                        WorkBuddyUsageBridge.capturePassive(processIdentifier: processIdentifier)
+                    }.value
                 }
-            }.value
+            } else {
+                liveSnapshot = nil
+            }
 
             do {
                 if let liveSnapshot {
@@ -1216,6 +1271,341 @@ final class HookInstallationCoordinator {
 
     // MARK: - Monitoring
 
+    func startAntigravityUsageMonitoringIfNeeded() {
+        guard antigravityUsageMonitorTask == nil, AntigravityUsageBridge.isInstalled else { return }
+        antigravityUsageSnapshot = antigravityUsageSnapshot ?? (try? AntigravityUsageLoader.load())
+        showsAntigravityUsage = true
+        antigravityUsageStatus = .checking
+        installUsageWorkspaceObserversIfNeeded()
+        antigravityUsageMonitorTask = Task { [weak self] in
+            var schedule = AntigravityUsageSchedule(startingAt: .now)
+            while !Task.isCancelled {
+                if schedule.advanceIfDue(at: .now) {
+                    antigravityUsageLogger.notice("Scheduled hourly Antigravity usage check")
+                }
+                guard let self else { return }
+                let onDemand = self.antigravityRefreshRequested
+                if onDemand || schedule.hasPendingHourlyCheck {
+                    let finished = await self.checkAntigravityUsage(onDemand: onDemand)
+                    if finished {
+                        if onDemand, schedule.advanceIfDue(at: .now) {
+                            antigravityUsageLogger.notice("Manual refresh also served the hourly Antigravity check")
+                        }
+                        schedule.completePendingCheck()
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                await self.waitForAntigravityUsageCheck(until: schedule.nextWake(after: .now))
+            }
+        }
+    }
+
+    func requestAntigravityUsageRefresh(from meter: AntigravityUsageSnapshot.Meter) {
+        guard antigravityUsageMonitorTask != nil, !antigravityRefreshRequested,
+              !isRefreshingAntigravityUsage else { return }
+        antigravityRefreshRequested = true
+        setAntigravityUsageStatus(.checking)
+        antigravityUsageLogger.notice("Antigravity usage refresh requested from \(meter.rawValue, privacy: .public)")
+        antigravityUsageSleep?.cancel()
+    }
+
+    func stopAntigravityUsageMonitoring() {
+        antigravityUsageMonitorTask?.cancel()
+        antigravityUsageMonitorTask = nil
+        antigravityUsageSleep?.cancel()
+        antigravityUsageSleep = nil
+        antigravityRefreshRequested = false
+        isRefreshingAntigravityUsage = false
+        showsAntigravityUsage = false
+        removeUsageWorkspaceObserversIfIdle()
+    }
+
+    private func waitForAntigravityUsageCheck(until deadline: ContinuousClock.Instant) async {
+        guard !antigravityRefreshRequested, !Task.isCancelled else { return }
+        let sleep = Task<Void, Never> {
+            try? await Task.sleep(until: deadline, clock: .continuous)
+        }
+        antigravityUsageSleep = sleep
+        await sleep.value
+        if !Task.isCancelled { antigravityUsageSleep = nil }
+    }
+
+    /// Returns true when the current scheduled slot has been served.
+    private func checkAntigravityUsage(onDemand: Bool) async -> Bool {
+        antigravityRefreshRequested = false
+        isRefreshingAntigravityUsage = onDemand
+        defer { if !Task.isCancelled { isRefreshingAntigravityUsage = false } }
+        if onDemand { setAntigravityUsageStatus(.checking) }
+        antigravityUsageLogger.notice("Starting Antigravity CLI quota lookup (manual: \(onDemand))")
+        let cliReading = await AntigravityUsageBridge.captureFromCLI()
+        guard !Task.isCancelled else { return false }
+        switch cliReading {
+        case .success(let snapshot):
+            return saveAntigravityUsage(snapshot, onDemand: onDemand, source: "CLI")
+        case .failure(let reason):
+            guard onDemand, reason == .cliUnavailable,
+                  let pid = AntigravityUsageBridge.runningProcessIdentifier,
+                  AntigravityUsageBridge.hasAccessibility else {
+                setAntigravityUsageStatus(.retrying(reason))
+                return false
+            }
+            antigravityUsageLogger.notice("Antigravity CLI quota lookup failed (\(reason.rawValue, privacy: .public)); using Settings for this click")
+            return await refreshAntigravityUsageFromSettings(processIdentifier: pid)
+        }
+    }
+
+    private func refreshAntigravityUsageFromSettings(processIdentifier: pid_t) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !Task.isCancelled, MuseUsageBridge.isOpeningSettings, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        guard !Task.isCancelled else { return false }
+        let reading = await AntigravityUsageBridge.refreshByOpeningSettings(
+            processIdentifier: processIdentifier,
+            onDemand: true
+        )
+        guard !Task.isCancelled else { return false }
+
+        switch reading {
+        case .success(let snapshot):
+            return saveAntigravityUsage(snapshot, onDemand: true, source: "Settings")
+        case .failure(.accessibilityNotGranted):
+            setAntigravityUsageStatus(.waitingForAccessibility)
+            return false
+        case .failure(.waitingForIdle):
+            setAntigravityUsageStatus(.waitingForIdle)
+            return false
+        case .failure(.settingsInUse):
+            setAntigravityUsageStatus(.waitingForModelsPage)
+            return false
+        case .failure(let reason):
+            setAntigravityUsageStatus(.retrying(reason))
+            return false
+        }
+    }
+
+    private func saveAntigravityUsage(
+        _ snapshot: AntigravityUsageSnapshot, onDemand: Bool, source: String
+    ) -> Bool {
+        do {
+            try AntigravityUsageLoader.write(snapshot)
+        } catch {
+            setAntigravityUsageStatus(.retrying(.snapshotWriteFailed))
+            return false
+        }
+        antigravityUsageSnapshot = snapshot
+        setAntigravityUsageStatus(.current)
+        antigravityUsageLogger.notice("Saved all four Antigravity quota states (source: \(source, privacy: .public), manual: \(onDemand))")
+        return true
+    }
+
+    private func setAntigravityUsageStatus(_ status: AntigravityUsageBridge.RefreshStatus) {
+        guard antigravityUsageStatus != status else { return }
+        antigravityUsageStatus = status
+        if case .retrying(let reason) = status {
+            antigravityUsageLogger.notice("Antigravity usage check failed: \(reason.rawValue, privacy: .public)")
+        } else {
+            antigravityUsageLogger.notice("\(status.detail, privacy: .public)")
+        }
+    }
+
+    func startMuseUsageMonitoringIfNeeded() {
+        guard museUsageMonitorTask == nil else { return }
+
+        museUsageSnapshot = museUsageSnapshot ?? (try? MuseUsageLoader.load())
+        museUsageStatus = .checking
+        installUsageWorkspaceObserversIfNeeded()
+        museUsageMonitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let delay = await self?.checkMuseUsage(), !Task.isCancelled else { return }
+                await self?.waitForMuseUsageCheck(for: delay)
+            }
+        }
+    }
+
+    func requestMuseUsageRefresh() {
+        guard museUsageMonitorTask != nil else { return }
+        museRefreshRequestedAt = .now
+        setMuseUsageStatus(.checking)
+        museUsageLogger.notice("Muse usage refresh requested from the card")
+        museUsageSleep?.cancel()
+    }
+
+    func stopMuseUsageMonitoring() {
+        museUsageMonitorTask?.cancel()
+        museUsageMonitorTask = nil
+        museUsageSleep?.cancel()
+        museUsageSleep = nil
+        museRefreshRequestedAt = nil
+        museSettingsRetryAt = nil
+        removeUsageWorkspaceObserversIfIdle()
+    }
+
+    private func installUsageWorkspaceObserversIfNeeded() {
+        guard usageWorkspaceObservers.isEmpty else { return }
+        let center = NSWorkspace.shared.notificationCenter
+
+        let launchObserver = center.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let bundleID = (notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
+            guard let bundleID else { return }
+            Task { @MainActor [weak self] in
+                self?.handleTargetAppLaunched(bundleIdentifier: bundleID)
+            }
+        }
+
+        let wakeObserver = center.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.wakeUsageMonitorsIfStale()
+            }
+        }
+
+        let unlockObserver = center.addObserver(
+            forName: NSWorkspace.sessionDidBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.wakeUsageMonitorsIfStale()
+            }
+        }
+
+        usageWorkspaceObservers = [launchObserver, wakeObserver, unlockObserver]
+    }
+
+    private func removeUsageWorkspaceObserversIfIdle() {
+        guard antigravityUsageMonitorTask == nil, museUsageMonitorTask == nil else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in usageWorkspaceObservers {
+            center.removeObserver(observer)
+        }
+        usageWorkspaceObservers.removeAll()
+    }
+
+    private func handleTargetAppLaunched(bundleIdentifier: String) {
+        if bundleIdentifier == "com.google.antigravity", antigravityUsageMonitorTask != nil {
+            let needsCheck = antigravityUsageSnapshot.map {
+                Date.now.timeIntervalSince($0.capturedAt) >= AntigravityUsageBridge.maxReadingAge
+                    || !$0.hasAnyUsableReading()
+            } ?? true
+            if needsCheck {
+                antigravityUsageSleep?.cancel()
+            }
+        } else if bundleIdentifier == "com.meta.endo", museUsageMonitorTask != nil {
+            let isFresh = museUsageSnapshot?.isFresh(maxAge: TimeInterval(MuseUsageBridge.pollingIntervalSeconds)) ?? false
+            if !isFresh {
+                museSettingsRetryAt = nil
+                museUsageSleep?.cancel()
+            }
+        }
+    }
+
+    private func wakeUsageMonitorsIfStale() {
+        if antigravityUsageMonitorTask != nil {
+            let needsCheck = antigravityUsageSnapshot.map {
+                Date.now.timeIntervalSince($0.capturedAt) >= AntigravityUsageBridge.maxReadingAge
+                    || !$0.hasAnyUsableReading()
+            } ?? true
+            if needsCheck {
+                antigravityUsageSleep?.cancel()
+            }
+        }
+        if museUsageMonitorTask != nil {
+            let isFresh = museUsageSnapshot?.isFresh(maxAge: TimeInterval(MuseUsageBridge.pollingIntervalSeconds)) ?? false
+            if !isFresh {
+                museUsageSleep?.cancel()
+            }
+        }
+    }
+
+    private func waitForMuseUsageCheck(for delay: Duration) async {
+        guard museRefreshRequestedAt == nil, !Task.isCancelled else { return }
+        let sleep = Task {
+            let deadline = ContinuousClock.now.advanced(by: delay)
+            try? await Task.sleep(until: deadline, clock: .continuous)
+        }
+        museUsageSleep = sleep
+        await sleep.value
+        if !Task.isCancelled { museUsageSleep = nil }
+    }
+
+    private func checkMuseUsage() async -> Duration {
+        let hourlyDelay = Duration.seconds(MuseUsageBridge.pollingIntervalSeconds)
+        let requestedAt = museRefreshRequestedAt
+        museRefreshRequestedAt = nil
+        let isManual = requestedAt != nil
+        if isManual || museUsageStatus == .current {
+            setMuseUsageStatus(.checking)
+        }
+        guard let pid = MuseUsageBridge.runningProcessIdentifier() else {
+            museSettingsRetryAt = nil
+            setMuseUsageStatus(.waitingForMuse)
+            return hourlyDelay
+        }
+
+        // Background hourly check is strictly passive (never activates or opens UI).
+        var reading = await Task.detached(priority: .utility) {
+            MuseUsageBridge.capture(processIdentifier: pid)
+        }.value
+        guard !Task.isCancelled else { return .zero }
+
+        if isManual,
+           case .failure(let reason) = reading,
+           reason == .settingsNotOpen || reason == .windowsUnavailable {
+            guard MuseUsageBridge.canOpenSettings(onDemand: true) else {
+                setMuseUsageStatus(.waitingForIdle)
+                return hourlyDelay
+            }
+            setMuseUsageStatus(.checking)
+            reading = await MuseUsageBridge.refreshByOpeningSettings(
+                processIdentifier: pid,
+                onDemand: true
+            )
+            guard !Task.isCancelled else { return .zero }
+        }
+
+        switch reading {
+        case .success(let snapshot):
+            museUsageSnapshot = snapshot
+            museSettingsRetryAt = nil
+            museRefreshRequestedAt = nil
+            do {
+                try MuseUsageLoader.write(snapshot)
+            } catch {
+                museUsageLogger.error("Could not save the Muse usage reading")
+            }
+            setMuseUsageStatus(.current)
+            museUsageLogger.notice("Muse usage check completed with a live reading")
+            return hourlyDelay
+        case .failure(.accessibilityNotGranted):
+            setMuseUsageStatus(.waitingForAccessibility)
+            return hourlyDelay
+        case .failure(.settingsNotOpen), .failure(.windowsUnavailable):
+            setMuseUsageStatus(.waitingForIdle)
+            return hourlyDelay
+        case .failure(let reason):
+            setMuseUsageStatus(.retrying(reason))
+            return hourlyDelay
+        }
+    }
+
+    private func setMuseUsageStatus(_ status: MuseUsageBridge.RefreshStatus) {
+        guard museUsageStatus != status else { return }
+        museUsageStatus = status
+        if case .retrying(let reason) = status {
+            museUsageLogger.notice("Muse usage check will retry: \(reason.rawValue, privacy: .public)")
+        } else {
+            museUsageLogger.notice("\(status.detail, privacy: .public)")
+        }
+    }
+
     func startClaudeUsageMonitoringIfNeeded() {
         guard claudeUsageMonitorTask == nil else { return }
 
@@ -1237,31 +1627,24 @@ final class HookInstallationCoordinator {
 
             while !Task.isCancelled {
                 self.refreshCodexUsageState()
-                try? await Task.sleep(for: .seconds(120))
+                try? await Task.sleep(for: .seconds(3_600))
             }
         }
     }
 
     func startGrokUsageMonitoringIfNeeded() {
-        if grokUsageMonitorTask == nil {
-            grokUsageMonitorTask = Task { @MainActor [weak self] in
-                guard let self else { return }
+        guard grokUsageMonitorTask == nil else { return }
+        grokUsageMonitorTask = Task { @MainActor [weak self] in
+            guard let self else { return }
 
-                while !Task.isCancelled {
-                    self.refreshGrokUsageState()
-                    // Website usage moves during a turn; the local log only
-                    // updates when Grok CLI refetches billing. Re-read often
-                    // enough that a new log line shows on the island within
-                    // ~15s instead of waiting two minutes.
-                    try? await Task.sleep(for: .seconds(15))
-                }
+            while !Task.isCancelled {
+                self.refreshGrokUsageState()
+                try? await Task.sleep(for: .seconds(3_600))
             }
         }
-
-        startGrokUsageLogWatcherIfNeeded()
     }
 
-    /// WorkBuddy is a whole-points balance with no reset window.
+    /// WorkBuddy points balance — retained for rollback, no longer started.
     func startWorkBuddyUsageMonitoringIfNeeded() {
         guard workBuddyUsageMonitorTask == nil else { return }
 
@@ -1272,11 +1655,6 @@ final class HookInstallationCoordinator {
                 try? await Task.sleep(for: WorkBuddyUsageRefreshPolicy.pollingInterval)
                 guard !Task.isCancelled else { return }
 
-                // While WorkBuddy is in use, its account/activity UI exposes
-                // the newly granted balance and passive capture avoids flicker.
-                // When it is in the background, press its own refresh control
-                // every ten minutes so gifts and plan changes do not require
-                // an app restart or a manually opened account menu.
                 let shouldForceRefresh = WorkBuddyUsageRefreshPolicy.shouldForceRefresh(
                     isApplicationActive: WorkBuddyUsageBridge.isApplicationActive()
                 )
@@ -1299,7 +1677,7 @@ final class HookInstallationCoordinator {
         }
     }
 
-    /// Grok Bot Sand meter — same 15s cadence as Grok CLI overall %.
+    /// Grok Bot Sand meter — hourly passive background refresh (click GB for immediate live fetch).
     func startGrokBotUsageMonitoringIfNeeded() {
         guard grokBotUsageMonitorTask == nil else { return }
 
@@ -1308,7 +1686,7 @@ final class HookInstallationCoordinator {
 
             while !Task.isCancelled {
                 self.refreshGrokBotUsageState()
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: .seconds(3_600))
             }
         }
     }

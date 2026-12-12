@@ -19,6 +19,7 @@ final class OverlayPanelController {
     }
 
     private static let preferredNotchOpenedPanelWidth: CGFloat = 540
+    private static let antigravityOpenedPanelWidth: CGFloat = 600
     private static let preferredTopBarOpenedPanelWidth: CGFloat = 520
     private static let preferredNotificationPanelWidth: CGFloat = 620
     private static let openedContentWidthPadding: CGFloat = 0
@@ -481,7 +482,7 @@ final class OverlayPanelController {
     func openedPanelWidth(for screen: NSScreen?) -> CGFloat {
         guard let screen else { return Self.preferredTopBarOpenedPanelWidth }
         let preferredWidth = screen.safeAreaInsets.top > 0
-            ? Self.preferredNotchOpenedPanelWidth
+            ? (model?.showsAntigravityUsage == true ? Self.antigravityOpenedPanelWidth : Self.preferredNotchOpenedPanelWidth)
             : Self.preferredTopBarOpenedPanelWidth
         return max(360, min(preferredWidth, screen.visibleFrame.width - 32))
     }
@@ -589,7 +590,10 @@ final class OverlayPanelController {
         let contentHeight = openedContentHeight(for: model)
         // Use at least the empty-state height so the window doesn't shrink
         // when sessions come and go while opened.
-        let height = screen.notchSize.height + max(contentHeight, Self.openedEmptyStateHeight) + Self.openedContentBottomPadding + insets.bottom
+        let extraHeaderHeight = model.showsAntigravityUsage && screen.safeAreaInsets.top > 0
+            ? IslandPanelView.antigravityExtraHeaderHeight : 0
+        let height = screen.notchSize.height + max(contentHeight, Self.openedEmptyStateHeight)
+            + Self.openedContentBottomPadding + insets.bottom + extraHeaderHeight
 
         let openedSize = CGSize(
             width: panelWidth + Self.openedContentWidthPadding + (insets.horizontal * 2),

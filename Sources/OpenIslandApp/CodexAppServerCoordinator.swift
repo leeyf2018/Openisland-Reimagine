@@ -104,7 +104,7 @@ final class CodexAppServerCoordinator {
         isConnected = false
     }
 
-    /// Starts with an immediate live read, then refreshes periodically. JSONL
+    /// Starts with an immediate live read, then refreshes hourly. JSONL
     /// polling remains active as an offline fallback in HookInstallationCoordinator.
     func startUsageMonitoringIfNeeded() {
         guard isConnected,
@@ -115,8 +115,14 @@ final class CodexAppServerCoordinator {
             guard let self else { return }
             while !Task.isCancelled {
                 await self.syncRateLimits()
-                try? await Task.sleep(for: .seconds(120))
+                try? await Task.sleep(for: .seconds(3_600))
             }
+        }
+    }
+
+    func refreshRateLimitsNow() {
+        Task { [weak self] in
+            await self?.syncRateLimits()
         }
     }
 
