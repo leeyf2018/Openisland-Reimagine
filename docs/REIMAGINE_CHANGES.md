@@ -2,6 +2,13 @@
 
 This document lists **user-facing deltas** in `Openisland-Reimagine` relative to upstream [Open Island](https://github.com/Octane0411/open-vibe-island).
 
+## Eight usage meters (1.1.6-reimagine.50)
+
+- The left group now shows C, G, GB and M. Muse replaces the WorkBuddy chip. GB prefers the local weekly usage cache.
+- The right group shows Gemini (GF/GW) and shared Claude and GPT (CF/CW) usage for the five-hour and weekly windows.
+- The Antigravity CLI supplies hourly readings. Clicking one meter refreshes the whole group. A weekly block can disable a five-hour reading independently.
+- The downloadable app requires macOS 14 or later on Apple silicon. Earlier layouts are documented below for reference.
+
 ## Transparent overlay click-through (1.1.6-reimagine.37)
 
 - The collapsed island now contracts its native status-bar window to the
@@ -51,7 +58,7 @@ Same packaging entry as upstream:
 
 See [BUILDING.md](./BUILDING.md).
 
-## Requirements for full C/G/GB/W display
+## Historical requirements for the C/G/GB/W layout
 
 | Chip | Needs on the user machine |
 |------|---------------------------|
@@ -64,7 +71,7 @@ See [BUILDING.md](./BUILDING.md).
 
 Prebuilt macOS app zips are published under GitHub **Releases** (not inside the source tree):
 
-- Asset pattern: `OpenIsland-Reimagine-<version>.app.zip`
+- Asset pattern: `Open.Island.zip`
 - Signing: stable Reimagine self-signed identity; Apple Developer ID remains an optional paid upgrade
 - Source of truth for code remains the `main` branch (GPL-3.0)
 
