@@ -1,5 +1,5 @@
-<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
     <channel>
         <title>Open Island Reimagine Updates</title>
         <link>https://raw.githubusercontent.com/leeyf2018/Openisland-Reimagine/main/appcast.xml</link>
@@ -7,95 +7,12 @@
         <language>en</language>
         <!-- Items are added by the release workflow. See docs/releasing.md. -->
         <item>
-    <title>Version 1.1.6-reimagine.40</title>
-    <sparkle:version>10040</sparkle:version>
-    <sparkle:shortVersionString>1.1.6-reimagine.40</sparkle:shortVersionString>
-    <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-    <pubDate>Wed, 04 Nov 2026 16:28:39 +0000</pubDate>
-    <enclosure
-        url="https://github.com/leeyf2018/Openisland-Reimagine/releases/download/v1.1.6-reimagine.40/Open.Island.zip"
-        type="application/octet-stream"
-        sparkle:edSignature="aise27lUJIa2ByvLhE1BkIbZyc3EcKDuC43sOoSP/c4R/d00YHGiPVMS+KfwhGWKvwyGBwa2fBZpKdVoSrhLCw=="
-        length="7173467"
-    />
-</item>
-        <item>
-            <title>Version 1.1.6-reimagine.37</title>
-            <sparkle:version>10037</sparkle:version>
-            <sparkle:shortVersionString>1.1.6-reimagine.37</sparkle:shortVersionString>
+            <title>Version 1.1.6-reimagine.50</title>
+            <sparkle:version>10050</sparkle:version>
+            <sparkle:shortVersionString>1.1.6-reimagine.50</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <pubDate>Thu, 10 Sep 2026 13:55:55 +0000</pubDate>
-            <enclosure
-                url="https://github.com/leeyf2018/Openisland-Reimagine/releases/download/v1.1.6-reimagine.37/Open.Island.zip"
-                type="application/octet-stream"
-                sparkle:edSignature="wu6f2/ceE5k08QrsBefyl4Da9MW+vGG6+wzPMVS+k7KQ3vCayG9CVXN8H1rr70tC2QovAx7AY7GqiB8tLGA+CQ=="
-                length="13088562"
-            />
-        </item>
-        <item>
-            <title>Version 1.1.6-reimagine.36</title>
-            <sparkle:version>10036</sparkle:version>
-            <sparkle:shortVersionString>1.1.6-reimagine.36</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <pubDate>Tue, 08 Sep 2026 06:48:17 +0000</pubDate>
-            <enclosure
-                url="https://github.com/leeyf2018/Openisland-Reimagine/releases/download/v1.1.6-reimagine.36/Open.Island.zip"
-                type="application/octet-stream"
-                sparkle:edSignature="opk1zD6iZfkgBiQEks1a5ooBRVZRE2Da7QEeGV0y8Bh9E/9koxZkY2tnSFiSA4ZUuEaYKiGgMJJ8554/p+EcAg=="
-                length="13083894"
-            />
-        </item>
-        <item>
-            <title>Version 1.1.6-reimagine.34</title>
-            <sparkle:version>10034</sparkle:version>
-            <sparkle:shortVersionString>1.1.6-reimagine.34</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <pubDate>Sun, 06 Sep 2026 08:28:31 +0000</pubDate>
-            <enclosure
-                url="https://github.com/leeyf2018/Openisland-Reimagine/releases/download/v1.1.6-reimagine.34/Open.Island.zip"
-                type="application/octet-stream"
-                sparkle:edSignature="Hi2XktcrU1//bFR9juKPBw8AtflYFJOMiae4+3+DBXna0UjclgK6lbPWaZMiJQTDOb1EfOOq61L5ewUW8jSiCQ=="
-                length="13009728"
-            />
-        </item>
-        <item>
-            <title>Version 1.1.6-reimagine.33</title>
-            <sparkle:version>10033</sparkle:version>
-            <sparkle:shortVersionString>1.1.6-reimagine.33</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <pubDate>Mon, 31 Aug 2026 03:01:37 +0000</pubDate>
-            <enclosure
-                url="https://github.com/leeyf2018/Openisland-Reimagine/releases/download/v1.1.6-reimagine.33/Open.Island.zip"
-                type="application/octet-stream"
-                sparkle:edSignature="NIXwjhbzo7+JkUsoc7k+UV+8tu3RaFoqdV6e7qOLtp6WGHeEerKknwSxfVvSrCW5u9zZQaWjpeAXoJOZEiU7DA=="
-                length="12884103"
-            />
-        </item>
-        <item>
-            <title>Version 1.1.6-reimagine.32</title>
-            <sparkle:version>10032</sparkle:version>
-            <sparkle:shortVersionString>1.1.6-reimagine.32</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <pubDate>Mon, 31 Aug 2026 00:43:32 +0000</pubDate>
-            <enclosure
-                url="https://github.com/leeyf2018/Openisland-Reimagine/releases/download/v1.1.6-reimagine.32/Open.Island.zip"
-                type="application/octet-stream"
-                sparkle:edSignature="SW2EBTRMmpZG8gWOtmbB0Pj98920/9JJcmXNrNqshl0/4UGsjfzRFzfIVd12QSABPWZte8joFkFuPnYrRjsRAA=="
-                length="12883245"
-            />
-        </item>
-        <item>
-            <title>Version 1.1.6-reimagine.30</title>
-            <sparkle:version>10030</sparkle:version>
-            <sparkle:shortVersionString>1.1.6-reimagine.30</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <pubDate>Sun, 30 Aug 2026 07:03:36 +0000</pubDate>
-            <enclosure
-                url="https://github.com/leeyf2018/Openisland-Reimagine/releases/download/v1.1.6-reimagine.30/Open.Island.zip"
-                type="application/octet-stream"
-                sparkle:edSignature="62P92OPUbTAd8O+gTiRlz0P2RpBEJw5YFIdG5EufsXs3RrmqquzSdmZvV7mVLgQbCK60d3I75pj5DiLhITJgAg=="
-                length="12863746"
-            />
+            <pubDate>Sat, 12 Dec 2026 13:15:09 +0000</pubDate>
+            <enclosure url="https://github.com/leeyf2018/Openisland-Reimagine/releases/download/v1.1.6-reimagine.50/Open.Island.zip" type="application/octet-stream" length="6759674" sparkle:edSignature="e2hscieZHzlaMCvZfDhRldM7wFZcGo7NlW4oPYc47CngELPqLrlMXR1vBOsnKV+5inmjn3PpQPe6hMMQ7P9MCg==" />
         </item>
     </channel>
 </rss>
