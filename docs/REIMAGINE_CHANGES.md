@@ -2,6 +2,12 @@
 
 This document lists **user-facing deltas** in `Openisland-Reimagine` relative to upstream [Open Island](https://github.com/Octane0411/open-vibe-island).
 
+## Grok Bot weekly usage (1.1.6-reimagine.51)
+
+- GB reads both legacy and keyed weekly records, so a newer reading can replace a stale 100% even before the scheduled reset.
+- GB displays whole percentages and checks local changes every minute. The network fallback remains hourly or manual.
+
+
 ## Eight usage meters (1.1.6-reimagine.50)
 
 - The left group now shows C, G, GB and M. Muse replaces the WorkBuddy chip. GB prefers the local weekly usage cache.

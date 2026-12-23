@@ -1677,16 +1677,30 @@ final class HookInstallationCoordinator {
         }
     }
 
-    /// Grok Bot Sand meter — hourly passive background refresh (click GB for immediate live fetch).
+    /// Check local changes every minute. Keep network fallback hourly or manual.
     func startGrokBotUsageMonitoringIfNeeded() {
         guard grokBotUsageMonitorTask == nil else { return }
 
         grokBotUsageMonitorTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-
+            // AppModel already requests a full refresh at startup.
+            var nextFullRefresh = Date.now.addingTimeInterval(3_600)
             while !Task.isCancelled {
-                self.refreshGrokBotUsageState()
-                try? await Task.sleep(for: .seconds(3_600))
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                guard let self else { return }
+                if Date.now >= nextFullRefresh {
+                    self.refreshGrokBotUsageState()
+                    nextFullRefresh = Date.now.addingTimeInterval(3_600)
+                    continue
+                }
+                let local = await Task.detached(priority: .utility) {
+                    try? GrokBotUsageLoader.readGrokBotAppPersistence(
+                        from: GrokBotUsageLoader.defaultGrokBotPersistenceDirectoryURL
+                    )
+                }.value
+                if let local, local != self.grokBotUsageSnapshot,
+                   (local.capturedAt ?? .distantPast) >= (self.grokBotUsageSnapshot?.capturedAt ?? .distantPast) {
+                    self.grokBotUsageSnapshot = local
+                }
             }
         }
     }
