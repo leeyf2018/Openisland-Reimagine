@@ -49,6 +49,9 @@ public struct GrokBotUsageSnapshot: Equatable, Codable, Sendable {
         Int(usedPercentage.rounded())
     }
 
+    /// The Bot dashboard shows whole percent used, without rounding up.
+    public var displayedWeeklyPercent: Int { Int(usedPercentage) }
+
     public var isSandMeter: Bool {
         GrokBotUsageLoader.isSandProductName(product)
             || source.localizedCaseInsensitiveContains("GetSandUsageStatus")
@@ -337,14 +340,17 @@ public enum GrokBotUsageLoader {
         var best: GrokBotUsageSnapshot?
         var bestReadAt = Date.distantPast
 
-        for name in names where name.hasSuffix(".blob") {
+        for name in names where name.hasSuffix(".blob") || name.hasSuffix(".kblob") {
             let url = directoryURL.appendingPathComponent(name)
             guard let attrs = try? fileManager.attributesOfItem(atPath: url.path),
                   let size = attrs[.size] as? NSNumber,
                   size.intValue > 32,
                   size.intValue <= 8_192,
                   let data = try? Data(contentsOf: url),
-                  let snapshot = parseGrokBotAppPersistence(data: data, capturedAt: now) else {
+                  let payload = weeklyPayload(data, keyed: name.hasSuffix(".kblob")),
+                  let snapshot = parseGrokBotAppPersistence(
+                      data: payload, capturedAt: attrs[.modificationDate] as? Date ?? now
+                  ) else {
                 continue
             }
             let readAt = snapshot.capturedAt ?? .distantPast
@@ -355,6 +361,17 @@ public enum GrokBotUsageLoader {
         }
 
         return best.map { normalizeForCurrentPeriod($0, now: now) }
+    }
+
+    // A keyed blob starts with a JSON string on its own line. Only decode
+    // the weekly meter, never other account slices with similar fields.
+    private static func weeklyPayload(_ data: Data, keyed: Bool) -> Data? {
+        guard keyed else { return data }
+        guard let newline = data.firstIndex(of: 0x0A),
+              let key = try? JSONDecoder().decode(String.self, from: data[..<newline]),
+              key.hasPrefix("sand.client.slice.account."),
+              key.hasSuffix(".weekly-usage.cache") else { return nil }
+        return Data(data.dropFirst(newline + 1))
     }
 
     public static func parseGrokBotAppPersistence(

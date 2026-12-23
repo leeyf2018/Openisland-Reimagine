@@ -1093,6 +1093,7 @@ struct IslandPanelView: View {
                 UsageProviderPresentation(
                     id: "grokbot",
                     title: "GB",
+                    primaryDisplay: .percentUsed(snapshot.displayedWeeklyPercent),
                     windows: [
                         UsageWindowPresentation(
                             id: "grokbot-chat",
@@ -1416,9 +1417,9 @@ struct IslandPanelView: View {
         if provider.id == "grokbot", let snap = model.grokBotUsageSnapshot {
             var parts: [String]
             if snap.isSandMeter {
-                parts = ["Grok Bot: \(snap.roundedUsedPercentage)% of weekly included allowance"]
+                parts = ["Grok Bot: \(snap.displayedWeeklyPercent)% of weekly included allowance"]
             } else {
-                parts = ["Grok Bot fallback (Chat slice): \(snap.roundedUsedPercentage)% of SuperGrok weekly pool"]
+                parts = ["Grok Bot fallback (Chat slice): \(snap.displayedWeeklyPercent)% of SuperGrok weekly pool"]
             }
             if let overall = snap.overallUsedPercentage {
                 parts.append("CLI overall \(Int(overall.rounded()))%")

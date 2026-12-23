@@ -349,3 +349,24 @@ private func isoDate(_ value: String) -> Date? {
     formatter.formatOptions = [.withInternetDateTime]
     return formatter.date(from: value)
 }
+
+extension GrokBotUsageTests {
+    @Test
+    func keyedWeeklyReadingReplacesFullLegacyReadingBeforeScheduledReset() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let old = #"{"value":{"reading":{"usage":{"percentUsed":100,"nextResetMs":1700604800000},"readAtMs":1700000000000}}}"#
+        let fresh = #"{"schemaVersion":3,"value":{"kind":"present","reading":{"usage":{"percentUsed":7.75,"nextResetMs":1700604800000},"readAtMs":1700000060000}}}"#
+        let header = #""sand.client.slice.account.test.weekly-usage.cache""# + "\n"
+        try Data(old.utf8).write(to: directory.appendingPathComponent("old.blob"))
+        try Data((header + fresh).utf8).write(to: directory.appendingPathComponent("new.kblob"))
+        try Data(("\"unrelated\"\n" + old.replacingOccurrences(of: "1700000000000", with: "1700000080000")).utf8)
+            .write(to: directory.appendingPathComponent("other.kblob"))
+        let now = Date(timeIntervalSince1970: 1700000120)
+        let snapshot = try GrokBotUsageLoader.readGrokBotAppPersistence(from: directory, now: now)
+        #expect(snapshot?.usedPercentage == 7.75)
+        #expect(snapshot?.capturedAt == Date(timeIntervalSince1970: 1700000060))
+        #expect(snapshot?.displayedWeeklyPercent == 7)
+    }
+}
