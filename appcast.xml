@@ -7,12 +7,12 @@
         <language>en</language>
         <!-- Items are added by the release workflow. See docs/releasing.md. -->
         <item>
-            <title>Version 1.1.6-reimagine.50</title>
-            <sparkle:version>10050</sparkle:version>
-            <sparkle:shortVersionString>1.1.6-reimagine.50</sparkle:shortVersionString>
+            <title>Version 1.1.6-reimagine.51</title>
+            <sparkle:version>10051</sparkle:version>
+            <sparkle:shortVersionString>1.1.6-reimagine.51</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <pubDate>Sat, 12 Dec 2026 13:15:09 +0000</pubDate>
-            <enclosure url="https://github.com/leeyf2018/Openisland-Reimagine/releases/download/v1.1.6-reimagine.50/Open.Island.zip" type="application/octet-stream" length="6759674" sparkle:edSignature="e2hscieZHzlaMCvZfDhRldM7wFZcGo7NlW4oPYc47CngELPqLrlMXR1vBOsnKV+5inmjn3PpQPe6hMMQ7P9MCg==" />
+            <pubDate>Wed, 23 Dec 2026 16:45:07 +0000</pubDate>
+            <enclosure url="https://github.com/leeyf2018/Openisland-Reimagine/releases/download/v1.1.6-reimagine.51/Open.Island.zip" type="application/octet-stream" length="6771787" sparkle:edSignature="4lUdHAXoIoVP5OcAZWt/ZwTDrLhBOtLzi6QXGdZU5DtqM51qgzfRSKcLAMDH3BUBfvxpnJTowNb0IjwIueYzDQ==" />
         </item>
     </channel>
 </rss>
